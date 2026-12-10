@@ -1,4 +1,8 @@
 from datetime import timedelta
+from decimal import Decimal
+from io import BytesIO
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import pytest
 
@@ -67,6 +71,38 @@ def test_pending_sort_boundary_search_and_pagination(client, login, order_data):
     assert client.get("/api/orders?status=unknown").status_code == 422
 
 
+def test_order_date_filters_combine_with_search_status_and_pagination(client, login, order_data):
+    login("operator")
+    first = create(client, order_data)
+    second = create(client, {**order_data, "received_on": "2025-01-02", "planned_on": "2025-02-02"})
+    third = create(client, {**order_data, "received_on": "2025-01-03", "planned_on": "2025-02-03"})
+    client.post(f"/api/orders/{first['id']}/complete", json={"completed_on": "2025-02-03"})
+
+    path = "/api/orders"
+    received = client.get(path, params={"start": "2025-01-02", "end": "2025-01-02"}).json()
+    assert [order["id"] for order in received["items"]] == [second["id"]]
+
+    planned = client.get(
+        path,
+        params={
+            "date_field": "planned_on",
+            "start": "2025-02-01",
+            "status": "pending",
+            "search": "samsung",
+            "offset": 1,
+            "limit": 1,
+        },
+    ).json()
+    assert planned["total"] == 2
+    assert [order["id"] for order in planned["items"]] == [third["id"]]
+
+    completed = client.get(path, params={"date_field": "completed_on", "end": "2025-02-03"}).json()
+    assert [order["id"] for order in completed["items"]] == [first["id"]]
+    assert client.get(path, params={"start": "2025-02-03", "end": "2025-02-02"}).status_code == 422
+    assert client.get(path, params={"start": "2025-02-30"}).status_code == 422
+    assert client.get(path, params={"date_field": "cost_cents"}).status_code == 422
+
+
 def test_revenue_exact_money_inclusive_dates_and_reopen(client, login, order_data):
     login()
     for amount, completion in [
@@ -92,6 +128,39 @@ def test_revenue_exact_money_inclusive_dates_and_reopen(client, login, order_dat
     assert (
         client.get("/api/reports/revenue?start=2025-02-01&end=2025-02-03").json()["total"] == "0.20"
     )
+
+
+def test_revenue_export_matches_report_and_keeps_order_text_literal(client, login, order_data):
+    login()
+    first = create(client, {**order_data, "cost": "0.10", "item_name": "=1+2"})
+    second = create(client, {**order_data, "cost": "0.20"})
+    create(client, order_data)
+    client.post(f"/api/orders/{first['id']}/complete", json={"completed_on": "2025-02-01"})
+    client.post(f"/api/orders/{second['id']}/complete", json={"completed_on": "2025-02-03"})
+
+    path = "/api/reports/revenue/export"
+    response = client.get(path, params={"start": "2025-02-01", "end": "2025-02-03"})
+    assert response.status_code == 200
+    assert response.headers["content-type"].endswith("spreadsheetml.sheet")
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="revenue_2025-02-01_2025-02-03.xlsx"'
+    )
+    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with ZipFile(BytesIO(response.content)) as archive:
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        strings = ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
+    assert sheet.find(".//s:f", ns) is None
+    cells = {
+        cell.attrib["r"]: cell.findtext("s:v", namespaces=ns)
+        for cell in sheet.findall(".//s:c", ns)
+    }
+    assert cells["B3"] == "2"
+    assert Decimal(cells["B4"]) == Decimal("0.30")
+    assert Decimal(cells["F7"]) == Decimal("0.10")
+    assert Decimal(cells["F8"]) == Decimal("0.20")
+    assert "F9" not in cells
+    assert strings[int(cells["B7"])].findtext("s:t", namespaces=ns) == "=1+2"
+    assert client.get(path, params={"start": "2025-02-03", "end": "2025-02-01"}).status_code == 422
 
 
 @pytest.mark.parametrize(

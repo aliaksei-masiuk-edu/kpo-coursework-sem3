@@ -56,3 +56,5 @@ tzdata==2026.6
     # via service-center-coursework
 uvicorn==0.54.0
     # via service-center-coursework
+xlsxwriter==3.3.5
+    # via service-center-coursework

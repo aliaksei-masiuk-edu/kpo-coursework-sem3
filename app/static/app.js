@@ -1,7 +1,10 @@
 "use strict";
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-const state = { user: null, csrf: "", today: "", status: "all", search: "", offset: 0, limit: 10, orders: [], request: 0, page: "orders" };
+const state = {
+  user: null, csrf: "", today: "", status: "all", search: "", dateField: "received_on",
+  start: "", end: "", offset: 0, limit: 10, orders: [], request: 0, page: "orders",
+};
 const escapeHTML = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
 const dateLabel = value => value ? new Date(`${value}T12:00:00`).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" }) : "—";
 const moneyLabel = value => Number(value).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -15,7 +18,16 @@ function toast(message, error = false) {
 
 function showLogin() {
   state.user = null; state.csrf = ""; state.request++;
+  reportRequest++;
   $("#workspace").hidden = true; $("#login-screen").hidden = false;
+  $$(".admin-only").forEach(node => { node.hidden = true; });
+  $("#stat-revenue").textContent = "—";
+  $("#report-result").hidden = true;
+  $("#report-total").textContent = "";
+  $("#report-count").textContent = "";
+  $("#report-rows").textContent = "";
+  $("#export-revenue").removeAttribute("href");
+  $("#user-rows").textContent = "";
   $$("dialog[open]").forEach(dialog => dialog.close());
 }
 
@@ -52,7 +64,7 @@ async function enterWorkspace(data) {
 }
 
 async function navigate(page) {
-  if (page === "users" && state.user.role !== "admin") return;
+  if (!state.user || (page !== "orders" && state.user.role !== "admin")) return;
   state.page = page;
   $$(".page").forEach(node => { node.hidden = node.id !== `page-${page}`; });
   $$("[data-page]").forEach(button => button.classList.toggle("active", button.dataset.page === page));
@@ -64,10 +76,12 @@ async function navigate(page) {
 }
 
 async function loadDashboard() {
+  const user = state.user;
   const data = await api("/dashboard");
+  if (user !== state.user) return;
   state.today = data.today;
   ["pending", "overdue", "completed"].forEach(key => { $(`#stat-${key}`).textContent = data[key]; });
-  $("#stat-revenue").textContent = moneyLabel(data.month_revenue);
+  if (user.role === "admin") $("#stat-revenue").textContent = moneyLabel(data.month_revenue);
 }
 
 function statusBadge(order) {
@@ -77,12 +91,26 @@ function statusBadge(order) {
 
 async function loadOrders() {
   const request = ++state.request;
-  const params = new URLSearchParams({ status: state.status, search: state.search, offset: state.offset, limit: state.limit });
+  const params = new URLSearchParams({
+    status: state.status, search: state.search, offset: state.offset, limit: state.limit,
+    date_field: state.dateField,
+  });
+  if (state.start) params.set("start", state.start);
+  if (state.end) params.set("end", state.end);
   const data = await api(`/orders?${params}`);
   if (request !== state.request || !state.user) return;
   if (data.total && state.offset >= data.total) { state.offset = Math.floor((data.total - 1) / state.limit) * state.limit; return loadOrders(); }
   state.orders = data.items;
   $("#order-count").textContent = data.total;
+  const period = $("#order-period");
+  if (state.start || state.end) {
+    const field = $$("#search-form [name=date_field] option").find(option => option.value === state.dateField);
+    const from = state.start ? ` с ${dateLabel(state.start)}` : "";
+    const to = state.end ? ` по ${dateLabel(state.end)}` : "";
+    period.textContent = ` ${field.label}:${from}${to}.`;
+  } else {
+    period.textContent = "";
+  }
   $("#order-empty").hidden = data.total !== 0;
   $("#order-rows").innerHTML = data.items.map(order => `<tr>
     <td><span class="order-number">№ ${order.id}</span><strong>${escapeHTML(order.item_name)}</strong><small>${escapeHTML(order.brand)}</small></td>
@@ -123,15 +151,18 @@ async function loadRevenue() {
   $("#report-result").hidden = true;
   const params = new URLSearchParams(new FormData(form));
   const report = await api(`/reports/revenue?${params}`);
-  if (request !== reportRequest || !state.user) return;
+  if (request !== reportRequest || state.user?.role !== "admin") return;
   $("#report-total").textContent = moneyLabel(report.total);
   $("#report-count").textContent = report.count;
   $("#report-rows").innerHTML = report.items.length ? report.items.map(order => `<tr><td><span class="order-number">№ ${order.id}</span><strong>${escapeHTML(order.item_name)}</strong><small>${escapeHTML(order.brand)}</small></td><td>${escapeHTML(order.owner_name)}</td><td>${dateLabel(order.completed_on)}</td><td><span class="cost">${moneyLabel(order.cost)}</span></td></tr>`).join("") : '<tr><td colspan="4" class="empty">За этот период выполненных заказов нет.</td></tr>';
+  $("#export-revenue").href = `/api/reports/revenue/export?${params}`;
   $("#report-result").hidden = false;
 }
 
 async function loadUsers() {
+  const user = state.user;
   const users = await api("/users");
+  if (user !== state.user) return;
   $("#user-rows").innerHTML = users.map(user => `<tr><td><strong>${escapeHTML(user.full_name)}</strong></td><td>${escapeHTML(user.username)}</td><td>${user.role === "admin" ? "Администратор" : "Оператор"}</td><td><span class="badge ${user.is_active ? "completed" : "overdue"}">${user.is_active ? "Активен" : "Отключён"}</span></td><td>${user.id === state.user.id ? '<span class="muted">Это вы</span>' : `<button class="secondary" data-user="${user.id}" data-active="${user.is_active}">${user.is_active ? "Отключить" : "Включить"}</button>`}</td></tr>`).join("");
 }
 
@@ -156,7 +187,21 @@ $$("[data-status]").forEach(button => button.addEventListener("click", async () 
   try { await loadOrders(); } catch (error) { toast(error.message, true); }
 }));
 $("#search-form").addEventListener("submit", async event => {
-  event.preventDefault(); state.search = $("#search").value.trim(); state.offset = 0;
+  event.preventDefault();
+  const { search, date_field, start, end } = Object.fromEntries(new FormData(event.target));
+  if (start && end && start > end) {
+    toast("Начальная дата должна быть не позже конечной", true);
+    return;
+  }
+  Object.assign(state, { search: search.trim(), dateField: date_field, start, end, offset: 0 });
+  try { await loadOrders(); } catch (error) { toast(error.message, true); }
+});
+$("#clear-order-dates").addEventListener("click", async event => {
+  const { start, end } = event.currentTarget.form.elements;
+  start.value = "";
+  end.value = "";
+  if (!state.start && !state.end) return;
+  Object.assign(state, { start: "", end: "", offset: 0 });
   try { await loadOrders(); } catch (error) { toast(error.message, true); }
 });
 for (const [selector, direction] of [["#prev-page", -1], ["#next-page", 1]]) {
@@ -206,6 +251,10 @@ $("#revenue-form").addEventListener("submit", async event => {
   event.preventDefault(); const button = $("button", event.target); button.disabled = true;
   try { await loadRevenue(); } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
+});
+$("#revenue-form").addEventListener("input", () => {
+  reportRequest++;
+  $("#report-result").hidden = true;
 });
 $("#add-user").addEventListener("click", () => {
   $("#user-form").reset(); $("#user-error").textContent = ""; $("#user-dialog").showModal();

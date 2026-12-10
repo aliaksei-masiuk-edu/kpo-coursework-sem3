@@ -24,16 +24,19 @@ from app.security import (
     utcnow,
 )
 from app.services import (
+    OrderDateField,
     get_order,
     list_orders,
     money,
     order_dict,
     revenue_report,
+    revenue_workbook,
     set_order_fields,
     today,
 )
 
 STATIC = Path(__file__).parent / "static"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def user_dict(user):
@@ -58,7 +61,7 @@ def create_app(database_url: str | None = None):
         yield
         engine.dispose()
 
-    app = FastAPI(title="Сервис · Учёт заказов", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Учёт заказов", version="1.0.0", lifespan=lifespan)
     app.state.engine = engine
     app.state.session_factory = session_factory
 
@@ -94,6 +97,7 @@ def create_app(database_url: str | None = None):
             "full_name": "Имя",
             "start": "Начало периода",
             "end": "Конец периода",
+            "date_field": "Тип даты",
         }
         errors = []
         for error in exc.errors():
@@ -160,10 +164,15 @@ def create_app(database_url: str | None = None):
         search: str = Query("", max_length=150),
         offset: int = Query(0, ge=0),
         limit: int = Query(100, ge=1, le=100),
+        date_field: OrderDateField = "received_on",
+        start: date | None = None,
+        end: date | None = None,
         user=Depends(current_user),
         db=Depends(get_db),
     ):
-        return list_orders(db, status, search, offset, limit)
+        return list_orders(
+            db, status, search, offset, limit, date_field=date_field, start=start, end=end
+        )
 
     @app.post("/api/orders", status_code=201)
     def add_order(data: OrderInput, user=Depends(current_user), db=Depends(get_db)):
@@ -218,8 +227,23 @@ def create_app(database_url: str | None = None):
         db.commit()
 
     @app.get("/api/reports/revenue")
-    def revenue(start: date, end: date, user=Depends(current_user), db=Depends(get_db)):
+    def revenue(start: date, end: date, user=Depends(admin_user), db=Depends(get_db)):
         return revenue_report(db, start, end)
+
+    @app.get(
+        "/api/reports/revenue/export",
+        response_class=Response,
+        responses={
+            200: {"content": {XLSX_MIME: {"schema": {"type": "string", "format": "binary"}}}}
+        },
+    )
+    def export_revenue(start: date, end: date, user=Depends(admin_user), db=Depends(get_db)):
+        report = revenue_report(db, start, end)
+        return Response(
+            revenue_workbook(report),
+            media_type=XLSX_MIME,
+            headers={"Content-Disposition": f'attachment; filename="revenue_{start}_{end}.xlsx"'},
+        )
 
     @app.get("/api/dashboard")
     def dashboard(user=Depends(current_user), db=Depends(get_db)):
@@ -227,20 +251,22 @@ def create_app(database_url: str | None = None):
         count = lambda *conditions: db.scalar(  # noqa: E731
             select(func.count(RepairOrder.id)).where(*conditions)
         )
-        return {
+        stats = {
             "today": current,
             "total": count(),
             "pending": count(RepairOrder.completed_on.is_(None)),
             "overdue": count(RepairOrder.completed_on.is_(None), RepairOrder.planned_on < current),
             "completed": count(RepairOrder.completed_on.is_not(None)),
-            "month_revenue": money(
+        }
+        if user.role == "admin":
+            stats["month_revenue"] = money(
                 db.scalar(
                     select(func.coalesce(func.sum(RepairOrder.cost_cents), 0)).where(
                         RepairOrder.completed_on.between(current.replace(day=1), current)
                     )
                 )
-            ),
-        }
+            )
+        return stats
 
     @app.get("/api/users")
     def users(user=Depends(admin_user), db=Depends(get_db)):

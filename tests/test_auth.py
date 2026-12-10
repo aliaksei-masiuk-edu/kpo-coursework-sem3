@@ -44,6 +44,7 @@ def test_expired_session_denied(client, app, login):
 def test_admin_user_management_and_session_revocation(client, login):
     login("operator")
     assert client.get("/api/users").status_code == 403
+    assert client.patch("/api/users/1", json={"is_active": False}).status_code == 403
     assert (
         client.post(
             "/api/users",
@@ -92,6 +93,22 @@ def test_admin_user_management_and_session_revocation(client, login):
         ).status_code
         == 200
     )
+
+
+def test_revenue_access_is_limited_to_admin(client, login):
+    period = {"start": "2025-02-01", "end": "2025-02-03"}
+    report_path = "/api/reports/revenue"
+    export_path = "/api/reports/revenue/export"
+    assert client.get(report_path, params=period).status_code == 401
+    assert client.get(export_path, params=period).status_code == 401
+
+    login("operator")
+    assert client.get(report_path, params=period).status_code == 403
+    assert client.get(export_path, params=period).status_code == 403
+    dashboard = client.get("/api/dashboard")
+    assert dashboard.status_code == 200
+    assert dashboard.json()["pending"] == 0
+    assert "month_revenue" not in dashboard.json()
 
 
 def test_frontend_and_openapi_available(client):

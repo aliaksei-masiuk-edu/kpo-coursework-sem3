@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Учёт заказов сервисного центра</title>
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css">
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=2">
+  <script src="/static/app.js?v=2" defer></script>
 </head>
 <body>
   <section id="login-screen" class="login-screen">
@@ -29,14 +29,14 @@
       <h1>Учёт заказов сервисного центра</h1>
       <div class="profile">
         <span id="profile-name"></span>
-        (<span id="profile-role"></span>)
+        <span>(<span id="profile-role"></span>)</span>
         <button id="logout">Выйти</button>
       </div>
     </header>
     <nav class="navigation" aria-label="Основная навигация">
       <button data-page="orders" class="active">Заказы</button>
-      <button data-page="revenue">Доход</button>
-      <button data-page="users" class="admin-only">Сотрудники</button>
+      <button data-page="revenue" class="admin-only" hidden>Доход</button>
+      <button data-page="users" class="admin-only" hidden>Сотрудники</button>
       <span id="current-date"></span>
     </nav>
 
@@ -50,7 +50,7 @@
           <span>В работе: <strong id="stat-pending">—</strong></span>
           <span>Просрочено: <strong id="stat-overdue">—</strong></span>
           <span>Выполнено: <strong id="stat-completed">—</strong></span>
-          <span>Доход за месяц: <strong id="stat-revenue">—</strong> BYN</span>
+          <span class="admin-only" hidden>Доход за месяц: <strong id="stat-revenue">—</strong> BYN</span>
         </div>
         <div class="order-tools">
           <div class="filters" aria-label="Фильтр статуса">
@@ -60,11 +60,28 @@
             <button data-status="completed">Выполненные</button>
           </div>
           <form id="search-form" class="search">
-            <input id="search" aria-label="Поиск заказов" placeholder="Изделие, владелец или телефон" maxlength="150">
-            <button type="submit">Найти</button>
+            <label class="search-query">Поиск заказов
+              <input id="search" name="search" placeholder="Изделие, владелец или телефон" maxlength="150">
+            </label>
+            <label>Тип даты
+              <select name="date_field">
+                <option value="received_on">Приёмка</option>
+                <option value="planned_on">Плановая выдача</option>
+                <option value="completed_on">Выполнение</option>
+              </select>
+            </label>
+            <div class="search-dates">
+              <label>С даты <input type="date" name="start" max="9999-12-31" aria-describedby="date-search-hint"></label>
+              <label>По дату <input type="date" name="end" max="9999-12-31" aria-describedby="date-search-hint"></label>
+            </div>
+            <div class="search-actions">
+              <button type="submit">Найти</button>
+              <button type="button" id="clear-order-dates">Сбросить даты</button>
+            </div>
+            <p id="date-search-hint" class="hint">Для поиска за один день укажите одну и ту же дату в обоих полях. Для открытого периода заполните только одно поле.</p>
           </form>
         </div>
-        <p class="table-caption">Найдено заказов: <span id="order-count">0</span>. Невыполненные выводятся по сроку выдачи, сначала просроченные.</p>
+        <p class="table-caption" role="status">Найдено заказов: <span id="order-count">0</span>.<span id="order-period"></span> Невыполненные выводятся по сроку выдачи, сначала просроченные.</p>
         <div class="table-scroll">
           <table>
             <thead>
@@ -102,6 +119,7 @@
             <p>Общий доход: <strong id="report-total">0,00</strong> BYN</p>
             <p>Выполнено заказов: <strong id="report-count">0</strong></p>
           </div>
+          <a id="export-revenue" class="report-export" download>Скачать Excel (.xlsx)</a>
           <p class="hint">Расчёт по дате выполнения. Начальная и конечная даты включены в период.</p>
           <div class="table-scroll">
             <table>
@@ -123,7 +141,7 @@
             <tbody id="user-rows"></tbody>
           </table>
         </div>
-        <p class="hint">Оператор работает с заказами и отчётами. Администратор также удаляет заказы и управляет сотрудниками.</p>
+        <p class="hint">Оператор работает с заказами. Администратор также может удалять заказы, просматривать и выгружать доход, управлять сотрудниками.</p>
       </section>
     </main>
   </div>
